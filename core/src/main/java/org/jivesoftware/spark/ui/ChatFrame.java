@@ -1,0 +1,227 @@
+/*
+ * Copyright (C) 2004-2011 Jive Software. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.spark.ui;
+
+import org.jivesoftware.MainWindow;
+import org.jivesoftware.Spark;
+import org.jivesoftware.resource.Res;
+import org.jivesoftware.spark.SparkManager;
+import org.jivesoftware.spark.util.GraphicUtils;
+import org.jivesoftware.spark.util.log.Log;
+import org.jivesoftware.sparkimpl.plugin.layout.LayoutSettingsManager;
+import org.jivesoftware.sparkimpl.settings.local.LocalPreferences;
+import org.jivesoftware.sparkimpl.settings.local.SettingsManager;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.jivesoftware.spark.util.GraphicUtils.centerWindowOnScreen;
+
+/**
+ * The Window used to display the ChatRoom container.
+ */
+public class ChatFrame extends JFrame implements WindowFocusListener {
+    private long inactiveTime;
+    private boolean focused;
+    private final JCheckBox alwaysOnTopItem = new JCheckBox();
+    private final CopyOnWriteArrayList<ChatFrameToFrontListener> _windowToFrontListeners = new CopyOnWriteArrayList<>();
+
+    public ChatFrame() {
+        LocalPreferences pref = SettingsManager.getLocalPreferences();
+        setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+        alwaysOnTopItem.setToolTipText(Res.getString("menuitem.always.on.top"));
+        alwaysOnTopItem.addActionListener(actionEvent -> {
+            pref.setChatWindowAlwaysOnTop(alwaysOnTopItem.isSelected());
+            setAlwaysOnTop(alwaysOnTopItem.isSelected());
+        });
+
+        if (pref.isChatWindowAlwaysOnTop()) {
+            alwaysOnTopItem.setSelected(true);
+            setAlwaysOnTop(true);
+        }
+        if (pref.isHideInTaskbar()) {
+            // Hide from taskbar
+            setType(Window.Type.UTILITY);
+        }
+        setIconImage(SparkManager.getApplicationImage().getImage());
+
+        getContentPane().setLayout(new BorderLayout());
+        getContentPane().add(SparkManager.getChatManager().getChatContainer(), BorderLayout.CENTER);
+
+        setMinimumSize(new Dimension(300, 300));
+        final Rectangle chatFrameBounds = LayoutSettingsManager.getLayoutSettings().getChatFrameBounds();
+        if (chatFrameBounds == null || chatFrameBounds.width <= 0 || chatFrameBounds.height <= 0) {
+            // Use default settings.
+            setSize(500, 400);
+            centerWindowOnScreen(this);
+        } else {
+            setBounds(chatFrameBounds);
+        }
+
+        addComponentListener(new ComponentAdapter() {
+            @Override
+            public void componentResized(ComponentEvent e) {
+                // Don't do this for subclasses.
+                if (e.getComponent().getClass().getSimpleName().equalsIgnoreCase("ChatFrame")) {
+                    LayoutSettingsManager.getLayoutSettings().setChatFrameBounds(getBounds());
+                }
+            }
+
+            @Override
+            public void componentMoved(ComponentEvent e) {
+                // Don't do this for subclasses.
+                if (e.getComponent().getClass().getSimpleName().equalsIgnoreCase("ChatFrame")) {
+                    LayoutSettingsManager.getLayoutSettings().setChatFrameBounds(getBounds());
+                }
+            }
+        });
+
+        addWindowFocusListener(this);
+
+        // Set up WindowListener to be the proxy to the actual window listener,
+        // which cannot normally be used outside the Window component because of protected access.
+        addWindowListener(new WindowAdapter() {
+            /**
+             * This event fires when the window has become active.
+             */
+            @Override
+            public void windowActivated(WindowEvent e) {
+                inactiveTime = 0;
+                if (Spark.isMac()) {
+                    setJMenuBar(MainWindow.getInstance().getMenu());
+                }
+            }
+
+            /**
+             * Invoked when a window is deactivated.
+             */
+            @Override
+            public void windowDeactivated(WindowEvent e) {
+                inactiveTime = System.currentTimeMillis();
+            }
+
+            /**
+             * This event fires whenever a user minimizes the window from the toolbar.
+             */
+            @Override
+            public void windowIconified(WindowEvent e) {
+            }
+
+            @Override
+            public void windowDeiconified(WindowEvent e) {
+                setFocusableWindowState(true);
+            }
+        });
+
+        // Adding a Resize Listener to validate component sizes in a Chat Room.
+        addComponentListener(new ComponentAdapter() {
+            @Override
+            public void componentResized(ComponentEvent e) {
+                try {
+                    ChatRoom chatRoom = SparkManager.getChatManager().getChatContainer().getActiveChatRoom();
+                    chatRoom.getVerticalSplitPane().setDividerLocation(-1);
+                } catch (ChatRoomNotFoundException e1) {
+                    // Ignore, because I don't care if it's not a chat room.
+                }
+            }
+        });
+    }
+
+    @Override
+    public void windowGainedFocus(WindowEvent e) {
+        focused = true;
+        if (this instanceof MainWindow) {
+            return;
+        }
+        SparkManager.getChatManager().getChatContainer().focusChat();
+    }
+
+    @Override
+    public void windowLostFocus(WindowEvent e) {
+        focused = false;
+    }
+
+    /**
+     * Returns true if the frame is in focus, otherwise returns false.
+     */
+    public boolean isInFocus() {
+        return focused;
+    }
+
+    /**
+     * Returns time in milliseconds the ChatFrame has not been in focus.
+     */
+    public long getInactiveTime() {
+        if (inactiveTime == 0) {
+            return 0;
+        }
+        return System.currentTimeMillis() - inactiveTime;
+    }
+
+    /**
+     * Brings the ChatFrame into focus on the desktop.
+     */
+    public void bringFrameIntoFocus() {
+        setVisible(true);
+        if (getState() == Frame.ICONIFIED) {
+            setState(Frame.NORMAL);
+        }
+        toFront();
+        requestFocus();
+    }
+
+    /**
+     * Shake it, come on now, shake that frame.
+     */
+    public void buzz() {
+        ShakeWindow d = new ShakeWindow(this);
+        d.startShake();
+    }
+
+    /**
+     * set if the chatFrame should always stay on top
+     */
+    public void setWindowAlwaysOnTop(boolean active) {
+        SettingsManager.getLocalPreferences().setChatWindowAlwaysOnTop(active);
+        setAlwaysOnTop(active);
+        fireWindowOnTopListeners(active);
+    }
+
+    private void fireWindowOnTopListeners(boolean active) {
+        for (ChatFrameToFrontListener listener : _windowToFrontListeners) {
+            try {
+                listener.updateStatus(active);
+            } catch (Exception e) {
+                Log.error("A ChatFrameToFrontListener (" + listener + ") threw an exception while processing a 'updateStatus' event with status: " + active, e);
+            }
+        }
+    }
+
+    public void removeWindowToFrontListener(ChatRoom chatRoom) {
+        _windowToFrontListeners.remove(chatRoom);
+    }
+
+    /**
+     * Add listeners for the "window-alway-on-top" information
+     */
+    public void addWindowToFronListener(ChatRoom chatRoom) {
+        _windowToFrontListeners.addIfAbsent(chatRoom);
+        fireWindowOnTopListeners(isAlwaysOnTop());
+    }
+
+}

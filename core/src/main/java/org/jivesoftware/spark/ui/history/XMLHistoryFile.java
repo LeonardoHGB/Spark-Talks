@@ -1,0 +1,113 @@
+package org.jivesoftware.spark.ui.history;
+
+import org.jivesoftware.spark.util.log.Log;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.*;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
+
+/**
+ * @author Vyacheslav Durin (nixspirit@gmail.com)
+ * 
+ *         Apr 15, 2013
+ * @version 0.1
+ */
+public class XMLHistoryFile extends AbstractHistoryFile {
+
+	private static final String MESSAGE_TAG = "message";
+	private final InputStream roomFileStream;
+
+	/**
+	 * @param fileStream
+	 */
+	public XMLHistoryFile(InputStream fileStream) {
+        Objects.requireNonNull(fileStream);
+		roomFileStream = fileStream;
+	}
+
+	@Override
+	protected long getSize() {
+		try {
+			return roomFileStream.available() / SIZE_MULTIPLICATOR;
+		} catch (IOException ignored) {
+		}
+		return 0;
+	}
+
+	@Override
+	protected List<HistoryEntry> createEntries() {
+		Document historyXML = read();
+		if ( historyXML == null)
+			return Collections.emptyList();
+
+		Element document = historyXML.getDocumentElement();
+		Map<Date, HistoryEntry> months = new HashMap<>();
+		Map<Date, HistoryEntry> days = new HashMap<>();
+
+		NodeList nl = document.getElementsByTagName(MESSAGE_TAG);
+		for (int i = 0; i < nl.getLength(); i++) {
+			Element messageElement = (Element) nl.item(i);
+			HistoryMessage message = new HistoryMessage(messageElement);
+
+			Date normalizedMonth = message.getNormalizedMonth();
+			Date normalizedDate = message.getNormalizedDate();
+
+			// create month
+			if (!months.containsKey(normalizedMonth)) {
+				HistoryEntry monthEntry = new HistoryEntry();
+				monthEntry.setDate(normalizedMonth);
+				monthEntry.setName(MONTH_NAME_FORMAT.format(normalizedMonth));
+				months.put(normalizedMonth, monthEntry);
+			}
+
+			// create a day and put it in a month
+			if (!days.containsKey(normalizedDate)) {
+				HistoryEntry dayEntry = new HistoryEntry();
+				dayEntry.setDate(normalizedDate);
+				dayEntry.setName(DAY_NAME_FORMAT.format(normalizedDate));
+				days.put(normalizedDate, dayEntry);
+				months.get(normalizedMonth).getEntries().add(dayEntry);
+			}
+
+			// add messages to a day
+			HistoryEntry entry = days.get(normalizedDate);
+			entry.getMessages().add(message);
+		}
+
+		// printTree(months, days);
+
+		// sort by months
+		return toList(months);
+
+	}
+
+	private Document read() {
+		try {
+			DocumentBuilderFactory dbFactory = DocumentBuilderFactory
+					.newInstance();
+			// Harden against XXE: history files are local, but there is no reason to process DTDs or external entities.
+			dbFactory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+			dbFactory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+			dbFactory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+			dbFactory.setXIncludeAware(false);
+			dbFactory.setExpandEntityReferences(false);
+			DocumentBuilder dBuilder = dbFactory.newDocumentBuilder();
+			Document doc = dBuilder.parse(roomFileStream);
+			roomFileStream.close();
+			doc.getDocumentElement().normalize();
+			return doc;
+		} catch (ParserConfigurationException | SAXException | IOException e) {
+			Log.error(e);
+		}
+        return null;
+	}
+}

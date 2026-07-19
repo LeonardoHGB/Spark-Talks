@@ -1,0 +1,135 @@
+/**
+ * Copyright (C) 2004-2011 Jive Software. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.sparkimpl.plugin.scratchpad;
+
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.font.TextAttribute;
+import java.util.Locale;
+import java.util.Map;
+
+import javax.swing.JCheckBox;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.UIManager;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
+import java.time.temporal.ChronoUnit;
+import org.jivesoftware.resource.SparkRes;
+
+/**
+ * Task item with a checkbox and date
+ */
+public class TaskUI extends JPanel {
+
+    private static final DateTimeFormatter DUE_DATE_FORMATTER = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
+        .withLocale(Locale.getDefault())
+        .withZone(ZoneId.systemDefault());
+
+    private final Task task;
+    private final JCheckBox box;
+
+    public TaskUI(final Task task) {
+        setLayout(new BorderLayout());
+        setOpaque(false);
+
+        this.task = task;
+
+        box = new JCheckBox();
+        box.setOpaque(false);
+        JLabel dueLabel = new JLabel();
+        dueLabel.setOpaque(false);
+        
+        JPanel p_east = new JPanel(new BorderLayout());
+        p_east.setBackground(UIManager.getColor("Panel.background"));
+        
+        JLabel btn_del = new JLabel(SparkRes.getImageIcon(SparkRes.Icon.TASK_DELETE_IMAGE));
+
+        p_east.add(btn_del, BorderLayout.EAST);
+        p_east.add(new JLabel("  "), BorderLayout.CENTER);
+        p_east.add(dueLabel, BorderLayout.WEST);
+        
+        add(box, BorderLayout.WEST);
+        
+        //add(dueLabel, BorderLayout.EAST);
+        add(p_east, BorderLayout.EAST);
+
+        long dueDate = task.getDueDate();
+        if (dueDate != -1) {
+            String theDate = DUE_DATE_FORMATTER.format(Instant.ofEpochMilli(dueDate));
+            dueLabel.setText(theDate);
+        }
+
+        LocalDate dueLocalDate = Instant.ofEpochMilli(dueDate).atZone(ZoneId.systemDefault()).toLocalDate();
+        int diff = (int) ChronoUnit.DAYS.between(dueLocalDate, LocalDate.now());
+        if (diff > 0){
+            dueLabel.setForeground(Color.red);
+        }
+
+        box.setText(task.getTitle());
+
+        updateTitleFont();
+
+        box.addActionListener(e -> {
+            task.setCompleted(isSelected());
+            updateTitleFont();
+            if (ScratchPadPlugin.SHOW_ALL_TASKS) {
+                setVisible(true);
+            }
+            else if (task.isCompleted()) {
+                setVisible(false);
+            }
+        });
+        btn_del.addMouseListener(new MouseAdapter() {
+            @Override
+			public void mouseClicked(MouseEvent arg0) {
+                    ScratchPadPlugin.deleteTask(task);
+            }
+        });
+    }
+
+    public boolean isSelected() {
+        return box.isSelected();
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    public void updateTitleFont() {
+        if (task.isCompleted()) {
+            Font font = box.getFont();
+            Map attribs = font.getAttributes();
+            attribs.put(TextAttribute.STRIKETHROUGH, true);
+            box.setFont(new Font(attribs));
+            box.setSelected(true);
+        } else {
+            Font font = box.getFont();
+            Map Attribs = font.getAttributes();
+            Attribs.put(TextAttribute.STRIKETHROUGH, false);
+            box.setFont(new Font(Attribs));
+            box.setSelected(false);
+        }
+    }
+
+    public Task getTask() {
+        return task;
+    }
+}

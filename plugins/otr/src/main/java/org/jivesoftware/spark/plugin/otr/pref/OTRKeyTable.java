@@ -1,0 +1,69 @@
+package org.jivesoftware.spark.plugin.otr.pref;
+
+import java.awt.BorderLayout;
+
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTable;
+
+import javax.swing.event.TableModelListener;
+import javax.swing.table.DefaultTableModel;
+
+import org.jivesoftware.spark.plugin.otr.util.OTRResources;
+
+/**
+ * OTRKeyTable displays a key table.
+ * You can add keys using the addEntry() method
+ * 
+ * @author Bergunde Holger
+ */
+public class OTRKeyTable extends JPanel {
+    private final JTable _table;
+    private final DefaultTableModel _tableModel;
+
+    public OTRKeyTable() {
+        final String[] header = { OTRResources.getString("otr.table.jid"), OTRResources.getString("otr.table.public.key"), OTRResources.getString("otr.key.verified") };
+
+        _tableModel = new MyTableModel(header);
+        _table = new JTable(_tableModel);
+        _table.getTableHeader().setReorderingAllowed(false);
+
+        this.setLayout(new BorderLayout());
+        this.add(new JScrollPane(_table), BorderLayout.CENTER);
+    }
+
+    static class MyTableModel extends DefaultTableModel {
+        public MyTableModel(String[] headers) {
+            super(headers, 0);
+        }
+
+        @Override
+        public boolean isCellEditable(int row, int column) {
+            return column == 2;
+        }
+
+        @Override
+        public Class<?> getColumnClass(int columnIndex) {
+            return columnIndex == 2 ? Boolean.class : String.class;
+        }
+    }
+
+    public void addTableChangeListener(TableModelListener listener) {
+        _tableModel.addTableModelListener(listener);
+    }
+
+    /**
+     * Adds a key to the table
+     */
+    public void addEntry(String jid, String hash, boolean verified) {
+        _tableModel.addRow(new Object[] { jid, hash, verified });
+    }
+
+    /**
+     * Returns a specified row
+     */
+    public Object getValueAt(int row, int col) {
+        return _tableModel.getValueAt(row, col);
+    }
+
+}

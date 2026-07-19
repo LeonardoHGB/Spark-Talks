@@ -1,0 +1,195 @@
+<h1>Spark default.properties set up guide</h1>
+<style>
+    .codeFrag {
+        font-family: monospace;
+    }
+</style>
+<p>Author: Wolf Posdorfer</p>
+<p>To fully configure your <strong>default.properties</strong> file you can follow this small guide.</p>
+<p>The <code>default.properties</code> are located at:</p>
+<p>In your source folder under <code>src/main/resources/default.properties</code></p>
+<p>By editing the <code>spark.jar</code> in your installation folder. Go to <code>C:/Programs/Spark/lib/spark.jar</code> and open it with any Archive-program (like 7z).
+Then navigate to <code>spark.jar/org/jivesoftware/resource/default.properties</code></p>
+<p>Now you will have to open it with any text editor, modify it and save it. If you're using method b, your archive-program will ask you to repack, please do so. 
+You can then copy this file into any other installation of Spark. You should note that spark.jar will be overwritten with a subsequent Spark upgrade and all custom settings will be lost.
+So one should edit spark.jar and redistribute it to all the clients after every new Spark version release.</p>
+<br/><br/>
+<p>Items crossed with red markers are Items that become invisible or disabled when setting a specific option.</p>
+<pre>
+# Specify a fixed Hostname
+# Changing the Hostname will also be prohibited if set
+HOST_NAME = example.com
+</pre>
+<p><img src="images/image001.png" alt="" width="192" height="28" /></p>
+<pre>
+# Proxy Settings
+# Protocols are "SOCKS" or "HTTP", case sensitive
+PROXY_PROTOCOL = SOCKS
+PROXY_HOST = myProxy.com
+PROXY_PORT = 8080
+</pre>
+<p><img src="images/image003.png" alt="" width="313" height="196" /></p>
+<pre>
+# Remove account creation Button from Loginwindow
+# Users wont be able to register new Accounts from within Spark
+ACCOUNT_DISABLED = true
+# Remove Advanced Configuration Button from Loginwindow
+# Users wont be able to access the advanced configuration
+ADVANCED_DISABLED = true
+</pre>
+<p><img src="images/image005.png" alt="" width="179" height="121" /></p>
+<br/>
+<pre>
+# Branding only
+# Branded images appear in the Top-Right corner, and must be included in the classpath
+# place them in src/resource/images and path will be "images/file.jpg"
+# BRANDED_IMAGE = images/my-corporation-logo.png
+BRANDED_IMAGE = images/colors.png
+</pre>
+<p><img src="images/image007.png" alt="" width="198" height="94" /></p>
+<pre>
+# Disables updateability, you should set this, if you have a custom Spark-build
+# or are in an environment where installfiles are distributed via network
+DISABLE_UPDATES = true
+</pre>
+<p><img src="images/image009.png" alt="" width="209" height="114" /></p>
+<pre>
+# If true, Spark cannot shut down
+# users wont be able to shut down Spark
+DISABLE_EXIT = true
+</pre>
+<p><img src="images/image011.png" alt="" width="187" height="130" /> <img src="images/image013.png" alt="" width="171" height="107" /></p>
+<pre>
+# Specify a size(in bytes) on which Users will get a warning of a possibly too big file
+FILE_TRANSFER_WARNING_SIZE = 1024
+FILE_TRANSFER_MAXIMUM_SIZE = 10048
+<p><img src="images/image015.png" alt="" width="173" height="89" /><img src="images/image017.png" alt="" width="272" height="95" /></p>
+<pre>
+# Disables adding of contacts
+# The User wont be able to add contacts, usefull for shared roster management
+ADD_CONTACT_DISABLED = true
+</pre>
+<p><img src="images/image019.png" alt="" width="193" height="121" /></p>
+<pre>
+# Disables adding contact groups
+# The User wont be able to add contact groups, usefull for shared roster management
+ADD_CONTACT_GROUP_DISABLED = true
+</pre>
+<p><img src="images/image021.png" alt="" width="161" height="127" /></p>
+<pre>
+# Sets the Location of the Userguide
+HELP_USER_GUIDE = https://igniterealtime.org/builds/spark/docs/spark_user_guide.pdf
+# Set to true, if you dont want this displayed
+HELP_USER_GUIDE_DISABLED = 
+# Sets the Location of the Help-Forum
+HELP_FORUM = https://discourse.igniterealtime.org/c/spark/spark-support?forumID=49
+# Set to true, if you dont want this displayed
+HELP_FORUM_DISABLED = 
+# Following Text will be displayed instead of "Spark forum"
+# leave blank for default
+HELP_FORUM_TEXT = My Own Forum
+</pre>
+<p><img src="images/image023.png" alt="" width="184" height="112"/></p>
+<pre>
+# Disable Installing of Plugins
+# set true if you want to disable installing of Plugins
+INSTALL_PLUGINS_DISABLED = true
+# Disable deleting of Plugins
+# set true if you want to disable deinstalling of Plugins
+DEINSTALL_PLUGINS_DISABLED = true
+</pre>
+<p><img src="images/image025.png" alt="" width="281" height="167"/></p>
+<pre>
+# Put plugins here that you dont want enabled
+# comma separated, case insensitive
+# names of plugins can be found in the plugin.xml
+# example: Fastpath,Jingle Client,Phone Client,Window Flashing Plugin
+# default is empty
+PLUGIN_BLACKLIST = Fastpath
+# Disable Plugins by entrypoint Class 
+# Comma separated, case sensitive
+# example org.jivesoftware.fastpath.FastpathPlugin
+PLUGIN_BLACKLIST_CLASS = org.jivesoftware.spark.translator.TranslatorPlugin
+</pre>
+<p>This will disable all Plugins with &lt;name&gt;Fastpath&lt;/name&gt; and all plugins with &lt;class&gt;org.jivesoftware.spark.translator.TranslatorPlugin&lt;/class&gt;</p>
+<p>The appropriate Names or Classes can be found in the plugin.xml within the plugin.jar</p>
+<pre>
+# by Default Server-Broadcast get their own JFrame containing the Message
+# also HTML tags like &lt;b&gt; &lt;i&gt; &lt;u&gt; can be used
+# if you want server broadcasts handled like every other message including transcripts
+# set this to true
+BROADCAST_IN_CHATWINDOW = true BROADCAST_IN_CHATWINDOW = false
+</pre>
+<p><img src="images/image027.png" alt="" width="227" height="130"/><img src="images/image029.png" alt="" width="235"
+                                                                        height="169"/></p>
+<pre>
+# Disable Look&amp;Feel change || "true" = disabled , anything else = enabled
+# By Default the user can Change his Look&amp;Feel in the Preferences Menu, 
+#if you dont want this then set it to true
+# Preferences -&gt; Appearence -&gt; Customization Tab
+LOOK_AND_FEEL_DISABLED = true
+# Disable if you dont want Users to be able to Change the Textcolors in the Preference Menu
+# the colors will be loaded from below
+# Preferences -&gt; Appearence -&gt; ColorTab 
+CHANGE_COLORS_DISABLED = true
+</pre>
+<p><img src="images/image031.png" alt="" width="442" height="193"/></p>
+<pre>
+# Changes the Default Look&amp;Feel
+DEFAULT_LOOK_AND_FEEL = org.jivesoftware.spark.ui.themes.lafs.SparkLightLaf
+# Default Spark skin for Mac is empty. This will load the OSX Look&amp;Feel
+DEFAULT_LOOK_AND_FEEL_MAC = 
+</pre>
+<p>Look and Feels are:
+<ul>
+<li>On Windows:</li>
+<ul>
+  <li>javax.swing.plaf.metal.MetalLookAndFeel</li>
+  <li>com.sun.java.swing.plaf.nimbus.NimbusLookAndFeel</li>
+  <li>com.sun.java.swing.plaf.motif.MotifLookAndFeel</li>
+  <li>com.sun.java.swing.plaf.windows.WindowsLookAndFeel</li>
+  <li>com.sun.java.swing.plaf.windows.WindowsClassicLookAndFeel</li>
+</ul>
+<li>On any System:</li>
+<ul>
+  <li>com.jtattoo.plaf.acryl.AcrylLookAndFeel</li>
+  <li>com.jtattoo.plaf.aero.AeroLookAndFeel</li>
+  <li>com.jtattoo.plaf.aluminium.AluminiumLookAndFeel</li>
+  <li>com.jtattoo.plaf.bernstein.BernsteinLookAndFeel</li>
+  <li>com.jtattoo.plaf.fast.FastLookAndFeel</li>
+  <li>com.jtattoo.plaf.graphite.GraphiteLookAndFeel</li>
+  <li>com.jtattoo.plaf.hifi.HiFiLookAndFeel</li>
+  <li>com.jtattoo.plaf.luna.LunaLookAndFeel</li>
+  <li>com.jtattoo.plaf.mcwin.McWinLookAndFeel</li>
+  <li>com.jtattoo.plaf.mint.MintLookAndFeel</li>
+  <li>com.jtattoo.plaf.noire.NoireLookAndFeel</li>
+  <li>com.jtattoo.plaf.smart.SmartLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceAutumnLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceBusinessBlackSteelLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceBusinessBlueSteelLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceBusinessLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceChallengerDeepLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceCremeCoffeeLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceCremeLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceDustCoffeeLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceDustLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceEmeraldDuskLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceMagmaLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceMistAquaLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceMistSilverLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceModerateLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceNebulaBrickWallLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceNebulaLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceOfficeBlue2007LookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceOfficeSilver2007LookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceRavenGraphiteGlassLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceRavenGraphiteLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceRavenLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceSaharaLookAndFeel</li>
+  <li>org.jvnet.substance.skin.SubstanceTwilightLookAndFeel</li>
+  <li>org.jvnet.substance.api.skin.SubstanceGeminiLookAndFeel</li>
+  <li>org.jvnet.substance.api.skin.SubstanceGraphiteAquaLookAndFeel</li>
+  <li>org.jvnet.substance.api.skin.SubstanceMagellanLookAndFeel</li>
+</ul>
+</ul>
+</p>

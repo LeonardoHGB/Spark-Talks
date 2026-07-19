@@ -1,0 +1,17 @@
+package org.jivesoftware.spark.util;
+
+import org.junit.jupiter.api.Test;
+
+import static org.jivesoftware.spark.util.Encryptor.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+public class EncryptorTest {
+
+    @Test
+    public void encryptAndDecryptString() {
+        final String testString = "How are you today? This is test string!";
+        String encodedString = decrypt(encrypt(testString));
+        assertEquals(testString,encodedString);
+    }
+
+}
