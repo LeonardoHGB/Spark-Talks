@@ -10,26 +10,43 @@
 package org.jivesoftware.spark.ui.stalks;
 
 import org.jivesoftware.resource.Default;
+import org.jivesoftware.spark.ChatManager;
 import org.jivesoftware.spark.PresenceManager;
 import org.jivesoftware.spark.SparkManager;
+import org.jivesoftware.spark.ui.ChatRoom;
+import org.jivesoftware.spark.ui.ChatRoomListener;
+import org.jivesoftware.spark.ui.ChatRoomNotFoundException;
 import org.jivesoftware.spark.ui.ContactItem;
+import org.jivesoftware.spark.ui.GlobalMessageListener;
 import org.jivesoftware.spark.ui.conferences.ConferenceRoomBrowser;
 import org.jivesoftware.spark.ui.conferences.ConferenceServices;
+import org.jivesoftware.spark.ui.conferences.ConferenceUtils;
+import org.jivesoftware.spark.ui.conferences.JoinRoomSwingWorker;
+import org.jivesoftware.spark.ui.rooms.GroupChatRoom;
 import org.jivesoftware.spark.ui.status.StatusBar;
 import org.jivesoftware.spark.ui.status.StatusItem;
 import org.jivesoftware.spark.util.SwingWorker;
+import org.jivesoftware.spark.util.UIComponentRegistry;
 import org.jivesoftware.spark.util.log.Log;
 import org.jivesoftware.sparkimpl.profile.VCardEditor;
+import org.jivesoftware.sparkimpl.settings.local.SettingsManager;
+import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.roster.RosterEntry;
 import org.jivesoftware.smack.roster.RosterListener;
+import org.jivesoftware.smackx.bookmarks.BookmarkedConference;
+import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.usertune.UserTuneManager;
 import org.jivesoftware.smackx.usertune.element.UserTuneElement;
 import org.jivesoftware.smackx.vcardtemp.packet.VCard;
 import org.jxmpp.jid.BareJid;
+import org.jxmpp.jid.EntityBareJid;
+import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.Jid;
+import org.jxmpp.jid.parts.Resourcepart;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -104,6 +121,30 @@ public class STalksWorkspace extends JPanel {
     private final Map<BareJid, String> contactTunes = new ConcurrentHashMap<>();
     private static SpotifyNowPlaying spotifyPoller;
 
+    // ---- rich presence (feature: "Jogando X" / "Em reunião") ----
+    private static ProcessActivityDetector activityDetector;
+    private final Map<BareJid, STalksActivity> contactActivities = new ConcurrentHashMap<>();
+    private volatile STalksActivity myActivity = STalksActivity.EMPTY;
+    private JLabel myActivityLabel;
+
+    // ---- embedded chat + conversations/rooms sidebar ----
+    private final STalksChatPanel chatPanel = new STalksChatPanel();
+    private CardLayout centerCards;
+    private JPanel centerHolder;
+    private String centerCard = "friends";
+    private CardLayout rightCards;
+    private JPanel rightHolder;
+    private final JPanel conversationRowsPanel = new JPanel();
+    private final JPanel roomRowsPanel = new JPanel();
+    private final JPanel activeRowsPanel = new JPanel();
+    private final JPanel membersListPanel = new JPanel();
+    private final JLabel membersHeader = label("MEMBROS", TEXT_DIM, Font.BOLD, 11);
+    private final Map<String, ConversationVM> conversations = new LinkedHashMap<>();
+    private GroupChatRoom membersRoom;
+    private Timer membersTimer;
+    private static GlobalMessageListener prevGlobalListener;
+    private static ChatRoomListener prevRoomListener;
+
     public STalksWorkspace() {
         setLayout(new BorderLayout());
         setBackground(MAIN_BG);
@@ -111,14 +152,27 @@ public class STalksWorkspace extends JPanel {
 
         JPanel body = new JPanel(new BorderLayout());
         body.add(sidebar(), BorderLayout.WEST);
-        body.add(main(), BorderLayout.CENTER);
+        body.add(center(), BorderLayout.CENTER);
         body.add(rightPanel(), BorderLayout.EAST);
         add(body, BorderLayout.CENTER);
 
         installListeners();
+        installChatListeners();
         reload();
         setupUserTune();
         setupSpotify();
+        setupActivity();
+        loadBookmarks();
+        rebuildConversationRows();
+    }
+
+    /** Center area: the friends view and the embedded chat, switched by a card layout. */
+    private JComponent center() {
+        centerCards = new CardLayout();
+        centerHolder = new JPanel(centerCards);
+        centerHolder.add(main(), "friends");
+        centerHolder.add(chatPanel, "chat");
+        return centerHolder;
     }
 
     // ================= live roster wiring =================
@@ -219,6 +273,7 @@ public class STalksWorkspace extends JPanel {
         contactListPanel.add(Box.createVerticalGlue());
         contactListPanel.revalidate();
         contactListPanel.repaint();
+        rebuildActiveNow();
     }
 
     /** View-model for a single contact row. */
@@ -298,10 +353,62 @@ public class STalksWorkspace extends JPanel {
         clickable(pill, this::addContact);
         top.add(pill);
         top.add(Box.createVerticalStrut(12));
-        top.add(navRow("people", "Contatos", true, null));
+        top.add(navRow("people", "Contatos", true, this::showFriends));
         p.add(top, BorderLayout.NORTH);
+        p.add(sidebarSections(), BorderLayout.CENTER);
         p.add(userPanel(), BorderLayout.SOUTH);
         return p;
+    }
+
+    /** Scrollable middle of the sidebar: open conversations and bookmarked rooms (channels). */
+    private JComponent sidebarSections() {
+        JPanel column = new JPanel();
+        column.setOpaque(false);
+        column.setLayout(new BoxLayout(column, BoxLayout.Y_AXIS));
+        column.setBorder(new EmptyBorder(8, 10, 8, 10));
+
+        column.add(sectionHeader("CONVERSAS", null, null));
+        conversationRowsPanel.setOpaque(false);
+        conversationRowsPanel.setLayout(new BoxLayout(conversationRowsPanel, BoxLayout.Y_AXIS));
+        conversationRowsPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        column.add(conversationRowsPanel);
+        column.add(Box.createVerticalStrut(14));
+
+        column.add(sectionHeader("SALAS", "Procurar salas", this::openConferenceBrowser));
+        roomRowsPanel.setOpaque(false);
+        roomRowsPanel.setLayout(new BoxLayout(roomRowsPanel, BoxLayout.Y_AXIS));
+        roomRowsPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        column.add(roomRowsPanel);
+        column.add(Box.createVerticalGlue());
+
+        JScrollPane scroll = new JScrollPane(column,
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setBorder(null);
+        scroll.getViewport().setBackground(SIDEBAR_BG);
+        scroll.setBackground(SIDEBAR_BG);
+        scroll.getVerticalScrollBar().setUnitIncrement(16);
+        return scroll;
+    }
+
+    private JComponent sectionHeader(String text, String plusTooltip, Runnable plusAction) {
+        JPanel row = new JPanel(new BorderLayout());
+        row.setOpaque(false);
+        row.setBorder(new EmptyBorder(2, 6, 4, 4));
+        row.setMaximumSize(new Dimension(9999, 24));
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        row.add(label(text, TEXT_DIM, Font.BOLD, 11), BorderLayout.WEST);
+        if (plusAction != null) {
+            RoundPanel plus = new RoundPanel(SIDEBAR_BG, 6);
+            plus.hoverBg = new Color(0x2E2F34);
+            plus.setLayout(new GridBagLayout());
+            plus.setPreferredSize(new Dimension(20, 18));
+            plus.setToolTipText(plusTooltip);
+            plus.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            plus.add(icon("plus", TEXT_DIM, 13));
+            clickable(plus, plusAction);
+            row.add(plus, BorderLayout.EAST);
+        }
+        return row;
     }
 
     private RoundPanel searchPill(String text) {
@@ -366,7 +473,11 @@ public class STalksWorkspace extends JPanel {
         myTuneLabel = label(myTuneText == null ? "" : myTuneText, SPOTIFY_GREEN, Font.PLAIN, 11);
         myTuneLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
         myTuneLabel.setVisible(myTuneText != null && !myTuneText.isBlank());
-        txt.add(Box.createVerticalGlue()); txt.add(nm); txt.add(st); txt.add(myTuneLabel); txt.add(Box.createVerticalGlue());
+        String activityText = myActivity != null ? myActivity.display() : null;
+        myActivityLabel = label(activityText == null ? "" : activityText, ON_AVAILABLE, Font.PLAIN, 11);
+        myActivityLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        myActivityLabel.setVisible(activityText != null);
+        txt.add(Box.createVerticalGlue()); txt.add(nm); txt.add(st); txt.add(myActivityLabel); txt.add(myTuneLabel); txt.add(Box.createVerticalGlue());
         p.add(txt, BorderLayout.CENTER);
         JComponent gear = icon("gear", TEXT_MUTED, 18);
         p.add(gear, BorderLayout.EAST);
@@ -456,7 +567,11 @@ public class STalksWorkspace extends JPanel {
         idBlock.add(userLabel);
         card.add(idBlock);
 
-        // Activity: the Spotify track we are currently publishing (if any).
+        // Activities: what we are playing / meeting in, then the Spotify track (if any).
+        STalksActivity activity = myActivity;
+        if (activity != null && !activity.isEmpty()) {
+            card.add(miniActivityCard(activity));
+        }
         if (myTuneTitle != null && !myTuneTitle.isBlank()) {
             card.add(miniActivity(myTuneTitle, myTuneArtist));
         }
@@ -468,6 +583,7 @@ public class STalksWorkspace extends JPanel {
         menu.setBorder(new EmptyBorder(6, 8, 0, 8));
         menu.setAlignmentX(Component.LEFT_ALIGNMENT);
         menu.add(miniRow("pencil", "Editar perfil", null, () -> { popup.setVisible(false); editOwnProfile(); }));
+        menu.add(miniRow("smile", "Definir status personalizado", null, () -> { popup.setVisible(false); openCustomStatus(); }));
         menu.add(miniStatusRow(me, () -> renderMiniProfile(popup, anchor, !statusExpanded, null)));
         menu.add(miniDivider());
         menu.add(miniRow("switch", "Mudar de conta", "chevron", () -> { popup.setVisible(false); SparkManager.getMainWindow().logout(false); }));
@@ -570,6 +686,50 @@ public class STalksWorkspace extends JPanel {
         t.add(Box.createVerticalGlue());
         t.add(titleLabel);
         t.add(artistLabel);
+        t.add(Box.createVerticalGlue());
+        c.add(t, BorderLayout.CENTER);
+        col.add(c);
+        wrap.add(col, BorderLayout.CENTER);
+        return wrap;
+    }
+
+    /** "JOGANDO" / "EM REUNIÃO" rich-presence card in the mini profile. */
+    private JComponent miniActivityCard(STalksActivity activity) {
+        boolean meeting = activity.getKind() == STalksActivity.Kind.MEETING;
+        JPanel wrap = new JPanel(new BorderLayout());
+        wrap.setOpaque(false);
+        wrap.setBorder(new EmptyBorder(2, 12, 4, 12));
+        wrap.setAlignmentX(Component.LEFT_ALIGNMENT);
+        wrap.setMaximumSize(new Dimension(Integer.MAX_VALUE, 108));
+
+        JPanel col = new JPanel();
+        col.setOpaque(false);
+        col.setLayout(new BoxLayout(col, BoxLayout.Y_AXIS));
+        JLabel section = label(meeting ? "EM REUNIÃO" : "JOGANDO", TEXT_MUTED, Font.BOLD, 11);
+        section.setAlignmentX(Component.LEFT_ALIGNMENT);
+        col.add(section);
+        col.add(Box.createVerticalStrut(6));
+
+        RoundPanel c = new RoundPanel(PROFILE_CARD, 8);
+        c.setLayout(new BorderLayout(10, 0));
+        c.setBorder(new EmptyBorder(10, 10, 10, 10));
+        c.setAlignmentX(Component.LEFT_ALIGNMENT);
+        c.setMaximumSize(new Dimension(Integer.MAX_VALUE, 70));
+        RoundPanel tile = new RoundPanel(meeting ? ON_DND : ACCENT, 8);
+        tile.setPreferredSize(new Dimension(46, 46));
+        tile.setLayout(new GridBagLayout());
+        tile.add(icon(meeting ? "phone" : "game", Color.WHITE, 26));
+        c.add(tile, BorderLayout.WEST);
+        JPanel t = new JPanel();
+        t.setOpaque(false);
+        t.setLayout(new BoxLayout(t, BoxLayout.Y_AXIS));
+        JLabel titleLabel = label(ellipsize(activity.getApp(), 32), TEXT, Font.BOLD, 14);
+        titleLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel subLabel = label("Agora", TEXT_MUTED, Font.PLAIN, 12);
+        subLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        t.add(Box.createVerticalGlue());
+        t.add(titleLabel);
+        t.add(subLabel);
         t.add(Box.createVerticalGlue());
         c.add(t, BorderLayout.CENTER);
         col.add(c);
@@ -792,11 +952,19 @@ public class STalksWorkspace extends JPanel {
         txt.setLayout(new BoxLayout(txt, BoxLayout.Y_AXIS));
         JLabel nm = label(c.name, c.online ? TEXT : TEXT_DIM, Font.BOLD, 15);
         nm.setAlignmentX(Component.LEFT_ALIGNMENT);
-        // A contact's current Spotify track (published via XEP-0118 User Tune) replaces the status line.
+        // Status line priority: activity ("Jogando X") > Spotify track (XEP-0118) > presence status.
+        STalksActivity activity = c.jid != null ? contactActivities.get(c.jid) : null;
+        String activityText = activity != null ? activity.display() : null;
         String tune = c.jid != null ? contactTunes.get(c.jid) : null;
-        JLabel st = tune != null
-            ? label(tune, SPOTIFY_GREEN, Font.PLAIN, 12)
-            : label(c.status, TEXT_DIM, Font.PLAIN, 12);
+        JLabel st;
+        if (activityText != null) {
+            Color color = activity.getKind() == STalksActivity.Kind.MEETING ? ON_DND : ON_AVAILABLE;
+            st = label(activityText, color, Font.PLAIN, 12);
+        } else if (tune != null) {
+            st = label(tune, SPOTIFY_GREEN, Font.PLAIN, 12);
+        } else {
+            st = label(c.status, TEXT_DIM, Font.PLAIN, 12);
+        }
         st.setAlignmentX(Component.LEFT_ALIGNMENT);
         txt.add(Box.createVerticalGlue()); txt.add(nm); txt.add(st); txt.add(Box.createVerticalGlue());
         r.add(txt, BorderLayout.CENTER);
@@ -827,9 +995,15 @@ public class STalksWorkspace extends JPanel {
         return r;
     }
 
+    /** Opens the conversation in the embedded Discord-style chat view. */
     private void openChat(ContactVM c) {
         try {
-            SparkManager.getChatManager().activateChat(c.jid, c.name);
+            EntityBareJid jid = c.jid != null ? c.jid.asEntityBareJidIfPossible() : null;
+            if (jid == null) {
+                return;
+            }
+            ChatRoom room = SparkManager.getChatManager().createChatRoom(jid, c.name, c.name);
+            openConversation(room);
         } catch (Exception ex) {
             Log.warning("STalksWorkspace: could not open chat with " + c.jid, ex);
         }
@@ -861,20 +1035,97 @@ public class STalksWorkspace extends JPanel {
     }
 
     // ================= RIGHT =================
+    /** Right column: "Ativo agora" (contact activities) or the members of the open room. */
     private JComponent rightPanel() {
-        JPanel p = new JPanel();
+        rightCards = new CardLayout();
+        rightHolder = new JPanel(rightCards);
+        rightHolder.setPreferredSize(new Dimension(240, 0));
+        rightHolder.add(activeNowPanel(), "active");
+        rightHolder.add(membersPanel(), "members");
+        return rightHolder;
+    }
+
+    private JComponent activeNowPanel() {
+        JPanel p = new JPanel(new BorderLayout());
         p.setBackground(RIGHT_BG);
-        p.setPreferredSize(new Dimension(240, 0));
-        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
         p.setBorder(new EmptyBorder(16, 14, 16, 14));
         JLabel h = label("Ativo agora", TEXT, Font.BOLD, 18);
-        h.setAlignmentX(Component.LEFT_ALIGNMENT);
-        p.add(h);
-        p.add(Box.createVerticalStrut(12));
-        JLabel hint = label("<html>Quando seus contatos<br>iniciarem conversas ou<br>entrarem em salas, aparecem aqui.</html>", TEXT_DIM, Font.PLAIN, 12);
-        hint.setAlignmentX(Component.LEFT_ALIGNMENT);
-        p.add(hint);
+        p.add(h, BorderLayout.NORTH);
+        activeRowsPanel.setOpaque(false);
+        activeRowsPanel.setLayout(new BoxLayout(activeRowsPanel, BoxLayout.Y_AXIS));
+        activeRowsPanel.setBorder(new EmptyBorder(12, 0, 0, 0));
+        p.add(activeRowsPanel, BorderLayout.CENTER);
+        rebuildActiveNow();
         return p;
+    }
+
+    private JComponent membersPanel() {
+        JPanel p = new JPanel(new BorderLayout());
+        p.setBackground(RIGHT_BG);
+        p.setBorder(new EmptyBorder(16, 14, 16, 14));
+        p.add(membersHeader, BorderLayout.NORTH);
+        membersListPanel.setOpaque(false);
+        membersListPanel.setLayout(new BoxLayout(membersListPanel, BoxLayout.Y_AXIS));
+        membersListPanel.setBorder(new EmptyBorder(10, 0, 0, 0));
+        JScrollPane scroll = new JScrollPane(membersListPanel,
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setBorder(null);
+        scroll.getViewport().setBackground(RIGHT_BG);
+        scroll.setBackground(RIGHT_BG);
+        p.add(scroll, BorderLayout.CENTER);
+        return p;
+    }
+
+    /** Rebuilds "Ativo agora" with contacts that are playing / in a meeting / listening. */
+    private void rebuildActiveNow() {
+        activeRowsPanel.removeAll();
+        int shown = 0;
+        for (ContactVM c : allContacts) {
+            if (c.jid == null) {
+                continue;
+            }
+            STalksActivity activity = contactActivities.get(c.jid);
+            String activityText = activity != null ? activity.display() : null;
+            String tune = contactTunes.get(c.jid);
+            if (activityText == null && tune == null) {
+                continue;
+            }
+            Color color = activityText == null ? SPOTIFY_GREEN
+                : activity.getKind() == STalksActivity.Kind.MEETING ? ON_DND : ON_AVAILABLE;
+            activeRowsPanel.add(activeRow(c, activityText != null ? activityText : tune, color));
+            activeRowsPanel.add(Box.createVerticalStrut(6));
+            shown++;
+        }
+        if (shown == 0) {
+            JLabel hint = label("<html>Quando seus contatos<br>estiverem jogando, em reunião<br>ou ouvindo música, aparecem aqui.</html>",
+                TEXT_DIM, Font.PLAIN, 12);
+            hint.setAlignmentX(Component.LEFT_ALIGNMENT);
+            activeRowsPanel.add(hint);
+        }
+        activeRowsPanel.revalidate();
+        activeRowsPanel.repaint();
+    }
+
+    private JComponent activeRow(ContactVM c, String line, Color lineColor) {
+        RoundPanel r = new RoundPanel(RIGHT_BG, 8);
+        r.hoverBg = new Color(0x2E2F34);
+        r.setLayout(new BorderLayout(8, 0));
+        r.setBorder(new EmptyBorder(6, 6, 6, 6));
+        r.setMaximumSize(new Dimension(9999, 48));
+        r.setAlignmentX(Component.LEFT_ALIGNMENT);
+        r.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        r.add(new Avatar(initials(c.name), avatarColor(c.name), 30, c.dot), BorderLayout.WEST);
+        JPanel txt = new JPanel();
+        txt.setOpaque(false);
+        txt.setLayout(new BoxLayout(txt, BoxLayout.Y_AXIS));
+        JLabel nm = label(ellipsize(c.name, 20), TEXT, Font.BOLD, 12);
+        nm.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel st = label(ellipsize(line, 26), lineColor, Font.PLAIN, 11);
+        st.setAlignmentX(Component.LEFT_ALIGNMENT);
+        txt.add(Box.createVerticalGlue()); txt.add(nm); txt.add(st); txt.add(Box.createVerticalGlue());
+        r.add(txt, BorderLayout.CENTER);
+        clickable(r, () -> openChat(c));
+        return r;
     }
 
     // ================= actions (wired to existing Spark features) =================
@@ -921,6 +1172,493 @@ public class STalksWorkspace extends JPanel {
         ContactVM me = new ContactVM(null, "", p);
         if (myStatusLabel != null) { myStatusLabel.setText(me.status); myStatusLabel.setForeground(me.dot); }
         if (myAvatar != null) { myAvatar.presence = me.dot; myAvatar.repaint(); }
+    }
+
+    private void openCustomStatus() {
+        Window owner = SwingUtilities.getWindowAncestor(this);
+        STalksCustomStatusDialog.show(owner, () -> {
+            // The new presence propagates asynchronously; refresh shortly after.
+            Timer t = new Timer(400, e -> { refreshOwnPresence(); scheduleReload(); });
+            t.setRepeats(false);
+            t.start();
+        });
+    }
+
+    // ================= embedded conversations =================
+    /** One open conversation (1:1 or room) shown in the sidebar. */
+    static class ConversationVM {
+        final ChatRoom room;
+        final boolean group;
+        final String title;
+        int unread;
+        long lastActivity;
+
+        ConversationVM(ChatRoom room, boolean group, String title) {
+            this.room = room;
+            this.group = group;
+            this.title = title;
+            this.lastActivity = System.currentTimeMillis();
+        }
+    }
+
+    /** Routes every Spark chat event (any room, any plugin) into the embedded UI. */
+    private void installChatListeners() {
+        ChatManager chatManager = SparkManager.getChatManager();
+        if (prevGlobalListener != null) {
+            chatManager.removeGlobalMessageListener(prevGlobalListener);
+        }
+        if (prevRoomListener != null) {
+            chatManager.removeChatRoomListener(prevRoomListener);
+        }
+        GlobalMessageListener messageListener = new GlobalMessageListener() {
+            @Override
+            public void messageReceived(ChatRoom room, Message message) {
+                SwingUtilities.invokeLater(() -> onGlobalMessage(room, message, true));
+            }
+
+            @Override
+            public void messageSent(ChatRoom room, Message message) {
+                SwingUtilities.invokeLater(() -> onGlobalMessage(room, message, false));
+            }
+        };
+        ChatRoomListener roomListener = new ChatRoomListener() {
+            @Override
+            public void chatRoomOpened(ChatRoom room) {
+                SwingUtilities.invokeLater(() -> {
+                    ensureConversation(room);
+                    rebuildConversationRows();
+                });
+            }
+
+            @Override
+            public void chatRoomClosed(ChatRoom room) {
+                SwingUtilities.invokeLater(() -> removeConversation(room));
+            }
+
+            @Override
+            public void chatRoomLeft(ChatRoom room) {
+                SwingUtilities.invokeLater(() -> removeConversation(room));
+            }
+        };
+        chatManager.addGlobalMessageListener(messageListener);
+        chatManager.addChatRoomListener(roomListener);
+        prevGlobalListener = messageListener;
+        prevRoomListener = roomListener;
+    }
+
+    private void onGlobalMessage(ChatRoom room, Message message, boolean incoming) {
+        if (room == null || message == null || message.getBody() == null || message.getBody().isBlank()) {
+            return;
+        }
+        ConversationVM vm = ensureConversation(room);
+        vm.lastActivity = System.currentTimeMillis();
+        if (incoming) {
+            if (isChatOpen(room)) {
+                chatPanel.handleReceived(room, message);
+            } else {
+                vm.unread++;
+            }
+        } else if (isChatOpen(room)) {
+            chatPanel.handleSent(room, message);
+        }
+        rebuildConversationRows();
+        if (membersRoom != null && membersRoom == room) {
+            refreshMembers();
+        }
+    }
+
+    private boolean isChatOpen(ChatRoom room) {
+        return "chat".equals(centerCard) && chatPanel.isShowingRoom(room);
+    }
+
+    private ConversationVM ensureConversation(ChatRoom room) {
+        String key = room.getBareJid().toString();
+        ConversationVM vm = conversations.get(key);
+        if (vm == null) {
+            vm = new ConversationVM(room, room instanceof GroupChatRoom, conversationTitle(room));
+            conversations.put(key, vm);
+        }
+        return vm;
+    }
+
+    private String conversationTitle(ChatRoom room) {
+        if (room instanceof GroupChatRoom) {
+            String title = room.getTabTitle();
+            if (title != null && !title.isBlank()) {
+                return title;
+            }
+            return room.getBareJid().getLocalpart().toString();
+        }
+        try {
+            String nick = SparkManager.getUserManager().getUserNicknameFromJID(room.getJid().asBareJid());
+            if (nick != null && !nick.isBlank()) {
+                return nick;
+            }
+        } catch (Exception ignored) {
+        }
+        String title = room.getTabTitle();
+        return title != null && !title.isBlank() ? title : room.getBareJid().toString();
+    }
+
+    private void removeConversation(ChatRoom room) {
+        String key = room.getBareJid().toString();
+        ConversationVM vm = conversations.remove(key);
+        if (vm != null && chatPanel.isShowingRoom(room)) {
+            showFriends();
+            return;
+        }
+        rebuildConversationRows();
+    }
+
+    private void rebuildConversationRows() {
+        conversationRowsPanel.removeAll();
+        List<ConversationVM> list = new ArrayList<>(conversations.values());
+        list.sort(Comparator.comparingLong(vm -> -vm.lastActivity));
+        for (ConversationVM vm : list) {
+            conversationRowsPanel.add(conversationRow(vm));
+            conversationRowsPanel.add(Box.createVerticalStrut(2));
+        }
+        if (list.isEmpty()) {
+            JLabel hint = label("Nenhuma conversa aberta", TEXT_DIM, Font.PLAIN, 12);
+            hint.setBorder(new EmptyBorder(2, 6, 2, 0));
+            hint.setAlignmentX(Component.LEFT_ALIGNMENT);
+            conversationRowsPanel.add(hint);
+        }
+        conversationRowsPanel.revalidate();
+        conversationRowsPanel.repaint();
+    }
+
+    private JComponent conversationRow(ConversationVM vm) {
+        boolean selected = isChatOpen(vm.room);
+        RoundPanel r = new RoundPanel(selected ? SELECTED_BG : SIDEBAR_BG, 6);
+        if (!selected) {
+            r.hoverBg = new Color(0x2E2F34);
+        }
+        r.setLayout(new BorderLayout(8, 0));
+        r.setBorder(new EmptyBorder(5, 6, 5, 6));
+        r.setMaximumSize(new Dimension(9999, 38));
+        r.setAlignmentX(Component.LEFT_ALIGNMENT);
+        r.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        if (vm.group) {
+            JPanel iconWrap = new JPanel(new GridBagLayout());
+            iconWrap.setOpaque(false);
+            iconWrap.setPreferredSize(new Dimension(28, 28));
+            iconWrap.add(icon("hash", selected ? TEXT : TEXT_MUTED, 16));
+            r.add(iconWrap, BorderLayout.WEST);
+        } else {
+            r.add(new Avatar(initials(vm.title), avatarColor(vm.title), 26, null), BorderLayout.WEST);
+        }
+        boolean highlight = selected || vm.unread > 0;
+        JLabel name = label(ellipsize(vm.title, 18), highlight ? TEXT : TEXT_MUTED,
+            vm.unread > 0 ? Font.BOLD : Font.PLAIN, 13);
+        r.add(name, BorderLayout.CENTER);
+        if (vm.unread > 0) {
+            RoundPanel badge = new RoundPanel(ACCENT, 999);
+            badge.setLayout(new GridBagLayout());
+            badge.setBorder(new EmptyBorder(1, 7, 1, 7));
+            badge.add(label(vm.unread > 99 ? "99+" : String.valueOf(vm.unread), Color.WHITE, Font.BOLD, 11));
+            JPanel badgeWrap = new JPanel(new GridBagLayout());
+            badgeWrap.setOpaque(false);
+            badgeWrap.add(badge);
+            r.add(badgeWrap, BorderLayout.EAST);
+        }
+        r.addMouseListener(new MouseAdapter() {
+            @Override public void mouseEntered(MouseEvent e) { r.hovered = true; r.repaint(); }
+            @Override public void mouseExited(MouseEvent e) { r.hovered = false; r.repaint(); }
+            @Override public void mousePressed(MouseEvent e) { maybePopup(e); }
+            @Override public void mouseReleased(MouseEvent e) { maybePopup(e); }
+            @Override public void mouseClicked(MouseEvent e) {
+                if (SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger()) {
+                    openConversation(vm.room);
+                }
+            }
+            private void maybePopup(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    conversationMenu(vm).show(r, e.getX(), e.getY());
+                }
+            }
+        });
+        return r;
+    }
+
+    private JPopupMenu conversationMenu(ConversationVM vm) {
+        JPopupMenu menu = styledMenu();
+        if (vm.group) {
+            menu.add(menuItem("Sair da sala", null, () -> leaveRoom(vm)));
+        } else {
+            menu.add(menuItem("Fechar conversa", null, () -> closeConversation(vm)));
+        }
+        menu.add(menuItem("Abrir em janela separada", null,
+            () -> SparkManager.getChatManager().getChatContainer().activateChatRoom(vm.room)));
+        return menu;
+    }
+
+    private void leaveRoom(ConversationVM vm) {
+        try {
+            ((GroupChatRoom) vm.room).leaveChatRoom();
+        } catch (Exception e) {
+            Log.warning("STalksWorkspace: could not leave room", e);
+        }
+        removeConversation(vm.room);
+    }
+
+    private void closeConversation(ConversationVM vm) {
+        try {
+            vm.room.closeChatRoom();
+        } catch (Exception e) {
+            Log.warning("STalksWorkspace: could not close chat", e);
+        }
+        removeConversation(vm.room);
+    }
+
+    /** Shows a conversation in the embedded chat card; group rooms also show the member list. */
+    private void openConversation(ChatRoom room) {
+        ConversationVM vm = ensureConversation(room);
+        vm.unread = 0;
+        String subtitle;
+        if (vm.group) {
+            subtitle = room.getBareJid().toString();
+        } else {
+            ContactVM found = findContact(room.getJid().asBareJid());
+            subtitle = found != null ? found.status : room.getBareJid().toString();
+        }
+        chatPanel.open(room, vm.title, subtitle);
+        centerCards.show(centerHolder, "chat");
+        centerCard = "chat";
+        if (vm.group) {
+            showMembers((GroupChatRoom) room);
+        } else {
+            showActive();
+        }
+        rebuildConversationRows();
+    }
+
+    private ContactVM findContact(BareJid jid) {
+        for (ContactVM c : allContacts) {
+            if (jid.equals(c.jid)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private void showFriends() {
+        centerCards.show(centerHolder, "friends");
+        centerCard = "friends";
+        showActive();
+        rebuildConversationRows();
+    }
+
+    private void showActive() {
+        membersRoom = null;
+        if (membersTimer != null) {
+            membersTimer.stop();
+        }
+        rightCards.show(rightHolder, "active");
+    }
+
+    private void showMembers(GroupChatRoom room) {
+        membersRoom = room;
+        refreshMembers();
+        rightCards.show(rightHolder, "members");
+        if (membersTimer == null) {
+            membersTimer = new Timer(20_000, e -> refreshMembers());
+        }
+        membersTimer.restart();
+    }
+
+    private void refreshMembers() {
+        GroupChatRoom room = membersRoom;
+        if (room == null) {
+            return;
+        }
+        List<EntityFullJid> occupants;
+        try {
+            occupants = new ArrayList<>(room.getMultiUserChat().getOccupants());
+        } catch (Exception e) {
+            occupants = new ArrayList<>();
+        }
+        occupants.sort(Comparator.comparing(o -> o.getResourcepart().toString().toLowerCase()));
+        membersHeader.setText("MEMBROS — " + occupants.size());
+        membersListPanel.removeAll();
+        Resourcepart myNick;
+        try {
+            myNick = room.getNickname();
+        } catch (Exception e) {
+            myNick = null;
+        }
+        for (EntityFullJid occupant : occupants) {
+            String nick = occupant.getResourcepart().toString();
+            boolean isMe = myNick != null && nick.equals(myNick.toString());
+            JPanel row = new JPanel(new BorderLayout(8, 0));
+            row.setOpaque(false);
+            row.setBorder(new EmptyBorder(3, 2, 3, 2));
+            row.setMaximumSize(new Dimension(9999, 34));
+            row.setAlignmentX(Component.LEFT_ALIGNMENT);
+            row.add(new Avatar(initials(nick), avatarColor(nick), 26, null), BorderLayout.WEST);
+            row.add(label(ellipsize(nick, 20), isMe ? ACCENT : TEXT_MUTED, isMe ? Font.BOLD : Font.PLAIN, 13),
+                BorderLayout.CENTER);
+            membersListPanel.add(row);
+        }
+        membersListPanel.revalidate();
+        membersListPanel.repaint();
+    }
+
+    // ================= rooms (bookmarked conferences as channels) =================
+    private void loadBookmarks() {
+        new SwingWorker() {
+            @Override
+            public Object construct() {
+                try {
+                    return ConferenceUtils.retrieveBookmarkedConferences();
+                } catch (Exception e) {
+                    Log.warning("STalksWorkspace: could not load room bookmarks", e);
+                    return null;
+                }
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public void finished() {
+                rebuildRoomRows((List<BookmarkedConference>) getValue());
+            }
+        }.start();
+    }
+
+    private void rebuildRoomRows(List<BookmarkedConference> bookmarks) {
+        roomRowsPanel.removeAll();
+        if (bookmarks == null || bookmarks.isEmpty()) {
+            JLabel hint = label("Nenhuma sala favorita", TEXT_DIM, Font.PLAIN, 12);
+            hint.setBorder(new EmptyBorder(2, 6, 2, 0));
+            hint.setAlignmentX(Component.LEFT_ALIGNMENT);
+            roomRowsPanel.add(hint);
+        } else {
+            for (BookmarkedConference bookmark : bookmarks) {
+                roomRowsPanel.add(bookmarkRow(bookmark));
+                roomRowsPanel.add(Box.createVerticalStrut(2));
+            }
+        }
+        roomRowsPanel.revalidate();
+        roomRowsPanel.repaint();
+    }
+
+    private JComponent bookmarkRow(BookmarkedConference bookmark) {
+        String name = bookmark.getName() != null && !bookmark.getName().isBlank()
+            ? bookmark.getName() : bookmark.getJid().getLocalpart().toString();
+        RoundPanel r = new RoundPanel(SIDEBAR_BG, 6);
+        r.hoverBg = new Color(0x2E2F34);
+        r.setLayout(new BorderLayout(8, 0));
+        r.setBorder(new EmptyBorder(6, 6, 6, 6));
+        r.setMaximumSize(new Dimension(9999, 34));
+        r.setAlignmentX(Component.LEFT_ALIGNMENT);
+        r.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        r.setToolTipText(bookmark.getJid().toString());
+        r.add(icon("hash", TEXT_MUTED, 16), BorderLayout.WEST);
+        r.add(label(ellipsize(name, 20), TEXT_MUTED, Font.PLAIN, 13), BorderLayout.CENTER);
+        clickable(r, () -> joinBookmark(bookmark, name));
+        return r;
+    }
+
+    private void joinBookmark(BookmarkedConference bookmark, String name) {
+        new SwingWorker() {
+            @Override
+            public Object construct() {
+                return joinRoom(bookmark.getJid(), name, bookmark.getPassword());
+            }
+
+            @Override
+            public void finished() {
+                GroupChatRoom room = (GroupChatRoom) getValue();
+                if (room == null) {
+                    return;
+                }
+                if (!SparkManager.getChatManager().getChatContainer().getChatRooms().contains(room)) {
+                    SparkManager.getChatManager().getChatContainer().addChatRoom(room);
+                }
+                openConversation(room);
+            }
+        }.start();
+    }
+
+    /**
+     * Joins (or reuses) a MUC room without activating the legacy chat frame.
+     * Runs on a background thread; the UI component is attached in the caller's finished().
+     */
+    private GroupChatRoom joinRoom(EntityBareJid jid, String title, String password) {
+        try {
+            GroupChatRoom room;
+            try {
+                ChatRoom existing = SparkManager.getChatManager().getChatContainer().getChatRoom(jid);
+                if (!(existing instanceof GroupChatRoom)) {
+                    return null;
+                }
+                room = (GroupChatRoom) existing;
+            } catch (ChatRoomNotFoundException e) {
+                MultiUserChat muc = SparkManager.getMucManager().getMultiUserChat(jid);
+                room = UIComponentRegistry.createGroupChatRoom(muc);
+                room.setPassword(password);
+                room.setTabTitle(title);
+            }
+            MultiUserChat muc = room.getMultiUserChat();
+            if (!muc.isJoined()) {
+                Resourcepart nickname = SettingsManager.getLocalPreferences().getNickname();
+                muc.join(JoinRoomSwingWorker.getMucEnterConfiguration(muc, nickname, password));
+            }
+            return room;
+        } catch (Exception e) {
+            Log.warning("STalksWorkspace: could not join room " + jid, e);
+            return null;
+        }
+    }
+
+    // ================= rich presence (games / meetings) =================
+    /** Registers the PEP activity provider, subscribes to contacts and starts the local detector. */
+    private void setupActivity() {
+        STalksActivity.registerProvider();
+        try {
+            STalksActivity.addListener(SparkManager.getConnection(), (jid, element, id, message) -> {
+                if (element == null || element.isEmpty()) {
+                    contactActivities.remove(jid.asBareJid());
+                } else {
+                    contactActivities.put(jid.asBareJid(), element);
+                }
+                scheduleReload();
+            });
+        } catch (Exception e) {
+            Log.warning("STalksWorkspace: could not subscribe to activities", e);
+        }
+        // Only one detector across the app; stop the previous workspace's detector on re-login.
+        if (activityDetector != null) {
+            activityDetector.stop();
+        }
+        activityDetector = new ProcessActivityDetector(this::onOwnActivity);
+        activityDetector.start();
+    }
+
+    /** Detector callback (background thread): publishes over PEP, then refreshes the local panel. */
+    private void onOwnActivity(STalksActivity activity) {
+        myActivity = activity == null ? STalksActivity.EMPTY : activity;
+        try {
+            STalksActivity.publish(SparkManager.getConnection(), myActivity);
+        } catch (Exception e) {
+            Log.debug("STalksWorkspace: could not publish activity: " + e);
+        }
+        SwingUtilities.invokeLater(this::refreshOwnActivity);
+    }
+
+    private void refreshOwnActivity() {
+        if (myActivityLabel == null) {
+            return;
+        }
+        STalksActivity activity = myActivity;
+        String text = activity != null ? activity.display() : null;
+        if (text != null) {
+            myActivityLabel.setText(text);
+            myActivityLabel.setForeground(activity.getKind() == STalksActivity.Kind.MEETING ? ON_DND : ON_AVAILABLE);
+        }
+        myActivityLabel.setVisible(text != null);
+        myActivityLabel.revalidate();
+        myActivityLabel.repaint();
     }
 
     // ================= Spotify "now playing" (XEP-0118 User Tune) =================
@@ -1254,6 +1992,36 @@ public class STalksWorkspace extends JPanel {
                     g.draw(new java.awt.geom.Line2D.Float(19*u, 15*u, 6*u, 15*u));
                     g.draw(new java.awt.geom.Line2D.Float(9*u, 12*u, 6*u, 15*u));
                     g.draw(new java.awt.geom.Line2D.Float(9*u, 18*u, 6*u, 15*u));
+                    break;
+                case "hash":
+                    g.draw(new java.awt.geom.Line2D.Float(9*u, 4*u, 7*u, 20*u));
+                    g.draw(new java.awt.geom.Line2D.Float(17*u, 4*u, 15*u, 20*u));
+                    g.draw(new java.awt.geom.Line2D.Float(4*u, 9*u, 20*u, 9*u));
+                    g.draw(new java.awt.geom.Line2D.Float(4*u, 15*u, 20*u, 15*u));
+                    break;
+                case "popout":
+                    g.draw(new RoundRectangle2D.Float(4*u, 8*u, 12*u, 12*u, 3*u, 3*u));
+                    g.draw(new java.awt.geom.Line2D.Float(12*u, 12*u, 20*u, 4*u));
+                    g.draw(new java.awt.geom.Line2D.Float(14*u, 4*u, 20*u, 4*u));
+                    g.draw(new java.awt.geom.Line2D.Float(20*u, 4*u, 20*u, 10*u));
+                    break;
+                case "smile":
+                    g.draw(new Ellipse2D.Float(4*u, 4*u, 16*u, 16*u));
+                    g.fill(new Ellipse2D.Float(8.5f*u, 9*u, 2*u, 2*u));
+                    g.fill(new Ellipse2D.Float(13.5f*u, 9*u, 2*u, 2*u));
+                    g.draw(new java.awt.geom.Arc2D.Float(8*u, 10*u, 8*u, 6*u, 200, 140, java.awt.geom.Arc2D.OPEN));
+                    break;
+                case "game":
+                    g.draw(new RoundRectangle2D.Float(3*u, 8*u, 18*u, 9*u, 6*u, 6*u));
+                    g.draw(new java.awt.geom.Line2D.Float(8*u, 10.5f*u, 8*u, 14.5f*u));
+                    g.draw(new java.awt.geom.Line2D.Float(6*u, 12.5f*u, 10*u, 12.5f*u));
+                    g.fill(new Ellipse2D.Float(14.5f*u, 10.5f*u, 2*u, 2*u));
+                    g.fill(new Ellipse2D.Float(17*u, 13*u, 2*u, 2*u));
+                    break;
+                case "phone":
+                    g.draw(new java.awt.geom.Arc2D.Float(5*u, 5*u, 14*u, 14*u, 200, 140, java.awt.geom.Arc2D.OPEN));
+                    g.fill(new Ellipse2D.Float(5*u, 5*u, 4*u, 4*u));
+                    g.fill(new Ellipse2D.Float(15*u, 15*u, 4*u, 4*u));
                     break;
             }
             g.dispose();
