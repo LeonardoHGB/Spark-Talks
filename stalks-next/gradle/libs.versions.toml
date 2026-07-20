@@ -1,0 +1,41 @@
+# Version catalog para o STalks (stack nova). Versões podem precisar de ajuste no primeiro build.
+[versions]
+kotlin = "2.1.0"
+compose = "1.7.1"
+coroutines = "1.9.0"
+koin = "4.0.0"
+smack = "4.5.0-rc1"
+slf4j = "2.0.17"
+junit = "5.11.3"
+jna = "5.15.0"
+
+[libraries]
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+koin-core = { module = "io.insert-koin:koin-core", version.ref = "koin" }
+
+# Smack (engine XMPP mantido da stack antiga)
+smack-tcp = { module = "org.igniterealtime.smack:smack-tcp", version.ref = "smack" }
+smack-im = { module = "org.igniterealtime.smack:smack-im", version.ref = "smack" }
+smack-extensions = { module = "org.igniterealtime.smack:smack-extensions", version.ref = "smack" }
+smack-experimental = { module = "org.igniterealtime.smack:smack-experimental", version.ref = "smack" }
+smack-java11 = { module = "org.igniterealtime.smack:smack-java11", version.ref = "smack" }
+smack-sasl-javax = { module = "org.igniterealtime.smack:smack-sasl-javax", version.ref = "smack" }
+# OMEMO (E2E — substitui o OTR legado). Wiring vem numa fase posterior.
+smack-omemo = { module = "org.igniterealtime.smack:smack-omemo", version.ref = "smack" }
+smack-omemo-signal = { module = "org.igniterealtime.smack:smack-omemo-signal", version.ref = "smack" }
+
+slf4j-jdk14 = { module = "org.slf4j:slf4j-jdk14", version.ref = "slf4j" }
+
+# JNA — leitura do título da janela do Spotify no Windows (rich-presence)
+jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
+
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+
+[bundles]
+smack = ["smack-tcp", "smack-im", "smack-extensions", "smack-experimental", "smack-java11", "smack-sasl-javax"]
+smack-omemo = ["smack-omemo", "smack-omemo-signal"]
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+compose = { id = "org.jetbrains.compose", version.ref = "compose" }
